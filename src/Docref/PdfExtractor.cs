@@ -33,15 +33,19 @@ public static class PdfExtractor
             warnings.Add("文档没有大纲，无法划分 section。");
         }
 
-        if (outline.Destinations.Count == 0)
+        // 只有大纲确实引用了命名目标时，查不到 /Dests 才是问题；
+        // 全用显式目标（如 Chrome 打印的 PDF）的文档本来就不需要 /Dests。
+        var usesNamedDestinations = outline.Entries.Any(e => e.DestName is not null);
+        if (usesNamedDestinations && outline.Destinations.Count == 0)
         {
             warnings.Add("没有解析到任何命名目标，该文档可能用的是 /Names /Dests 名称树形式，暂不支持。");
         }
 
-        var containers = outline.Entries.Count(e => e.Page is null);
-        if (containers > 0)
+        // Page 为 null 有两种来源：条目本来就没有目标（纯容器节点），或目标存在但解析不出页码。
+        var withoutPage = outline.Entries.Count(e => e.Page is null);
+        if (withoutPage > 0)
         {
-            warnings.Add($"{containers} 个大纲条目是纯容器节点（无目标页），只参与构成路径，不产出 section。");
+            warnings.Add($"{withoutPage} 个大纲条目没有可定位的目标页（纯容器节点，或目标无法解析），只参与构成路径，不产出 section。");
         }
 
         var from = Math.Max(1, firstPage);

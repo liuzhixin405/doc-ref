@@ -215,6 +215,8 @@ docref debug-lines "D:\pdf\dotnet-csharp.pdf" 760    # 某页的原始行几何�
 1. **书签 / 大纲** —— 官方文档 PDF 自带完整目录树，这是免费且精确的章节结构。
    ⚠️ **不用 PdfPig 的 `TryGetBookmarks`**：它遇到没有目标页的纯容器节点就丢掉整棵子树，
    实测 1909 页的文档只能拿到 43/840 个条目。本项目自己走 `/Outlines` 的 `/First → /Next` 链。
+   条目目标的两种写法都支持：命名目标 `/Dest /D4-`（Learn 导出），和显式目标数组
+   `/Dest [pageRef /XYZ x y zoom]`（Chrome 打印的 PDF，Producer 为 `Skia/PDF`）。
 2. **等宽字体** —— 技术文档的代码几乎总是 Consolas，这是识别代码最可靠的信号。
    判据是「整行 100% 等宽」，而不是字号（行内代码 10.2 与代码块 10.5 只差 0.3，太脆）。
 3. **命名目标的页内 Y** —— `/Dests` 里 `D3-` 是章节主锚点，`D3-edit-the-project-file` 是章节内
@@ -226,6 +228,8 @@ docref debug-lines "D:\pdf\dotnet-csharp.pdf" 760    # 某页的原始行几何�
 |---|---|---|---|---|---|
 | dotnet-csharp-language-reference | 1909 | 814 | 15545 | 4.5s | — |
 | aspnet-core-aspnetcore-11.0（中文） | 7780 | 947 | 83529 | 37s | 15 MB |
+| Agentic Design Patterns（Chrome 打印，显式目标） | 336 | 367 | 2952 | 1.8s | 1.1 MB |
+| 智能体设计模式（Chrome 打印，显式目标） | 307 | 333 | 4510 | 0.5s | 1.0 MB |
 | C#设计模式_中文版 | 270 | — | — | — | **拒绝**（纯扫描件，无文本层） |
 
 ## PDF 排版折行的还原
@@ -260,7 +264,7 @@ docref debug-lines "D:\pdf\dotnet-csharp.pdf" 760    # 某页的原始行几何�
 - **提示框未识别**：`NOTE` / `TIP` / `WARNING` 目前是普通 text 块（图标字形已正确丢弃）。
 - **代码块的语言标签未关联**：`"C#"` 仍是独立 text 块，没变成代码块的 `lang`。
 - **只支持平铺 `/Dests`**：不支持 PDF 1.2 起的 `/Names /Dests` 名称树。遇到会在 manifest 里报警告。
-- **命名目标只处理 `/XYZ` 模式**：`/FitH` 等其他模式的页内位置会缺失（实测的 Learn 导出全是 `/XYZ`）。
+- **目标只处理 `/XYZ` 模式**：`/FitH` 等其他模式的页内位置会缺失（实测的 Learn 导出和 Chrome 打印的 PDF 全是 `/XYZ`）。
 - **扫描件检测只抽查开头 20 页**：若某文档前 20 页是扫描封面、后面才是文本，会被误判。
 
 ## 检索的三条规则（决定该怎么提问）

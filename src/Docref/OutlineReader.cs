@@ -8,6 +8,14 @@ namespace Docref;
 ///
 /// 不用 PdfPig 的 <c>TryGetBookmarks</c>：它遇到没有目标页的纯容器节点就丢掉整棵子树，
 /// 在实测文档上只能拿到 43/840 个条目。这里直接走 <c>/Outlines</c> 的 /First → /Next 链。
+///
+/// 大纲条目的目标有两种写法，两种都要支持：
+/// <list type="bullet">
+/// <item>命名目标：<c>/Dest /D4-</c>，位置要到 Catalog 的 <c>/Dests</c> 里再查一次。
+/// Microsoft Learn 导出的 PDF 用这种。</item>
+/// <item>显式目标：<c>/Dest [pageRef /XYZ x y zoom]</c>，数组本身就是位置。
+/// Chrome 打印（Producer 为 Skia/PDF）的 PDF 全部用这种。</item>
+/// </list>
 /// </summary>
 public static class OutlineReader
 {
@@ -16,22 +24,25 @@ public static class OutlineReader
 
     public static PdfOutline Read(PdfDocument document)
     {
+        // 命名目标和显式目标都要靠这张表把页对象换算成页码，只建一次。
+        var pageNumbers = MapPageNumbers(document);
+
         // 目标必须先读，大纲条目的页码要靠它回填。
-        var destinations = ReadDestinations(document, MapPageNumbers(document));
+        var destinations = ReadDestinations(document, pageNumbers);
         var catalog = document.Structure.Catalog.CatalogDictionary;
         var entries = new List<OutlineEntry>();
 
         if (catalog.TryGet(NameToken.Create("Outlines"), out var outlinesToken)
             && Resolve(document, outlinesToken) is DictionaryToken outlines)
         {
-            Walk(document, outlines, level: 1, destinations, entries);
+            Walk(document, outlines, level: 1, destinations, pageNumbers, entries);
         }
 
         return new PdfOutline(entries, destinations);
     }
 
     /// <summary>
-    /// 建立 页对象号 → 页码（1 起）的映射。命名目标数组的第 0 项是页对象的间接引用，
+    /// 建立 页对象号 → 页码（1 起）的映射。目标数组的第 0 项是页对象的间接引用，
     /// 只有这张表才能把它换算成页码。
     /// </summary>
     private static Dictionary<long, int> MapPageNumbers(PdfDocument document)
@@ -47,7 +58,7 @@ public static class OutlineReader
         var map = new Dictionary<long, int>();
         for (var i = 0; i < ordered.Count; i++)
         {
-            // 直接对象（非间接引用）的页无法被命名目标引用，但仍要占一个页序号，
+            // 直接对象（非间接引用）的页无法被目标引用，但仍要占一个页序号，
             // 否则后面所有页码都会偏移。
             if (ordered[i] is { } objectNumber)
             {
@@ -145,7 +156,7 @@ public static class OutlineReader
 
         // 目标数组形如 [pageRef /XYZ x y zoom]。/XYZ 的任一坐标都可能是 null（含义是"保持当前"），
         // 所以模式匹配失败就是没有页内位置，不是错误。
-        // 只处理 /XYZ：实测的 Learn 导出全部是这一种。其他模式（/FitH 等）等真遇到再加。
+        // 只处理 /XYZ：实测的 Learn 导出与 Chrome 打印的 PDF 全部是这一种。其他模式（/FitH 等）等真遇到再加。
         static double? ReadY(ArrayToken array)
             => array.Length >= 4
                && array.Data[1] is NameToken { Data: "XYZ" }
@@ -159,6 +170,7 @@ public static class OutlineReader
         DictionaryToken parent,
         int level,
         IReadOnlyDictionary<string, Destination> destinations,
+        Dictionary<long, int> pageNumbers,
         List<OutlineEntry> entries)
     {
         if (!parent.TryGet(NameToken.Create("First"), out var firstToken))
@@ -170,10 +182,7 @@ public static class OutlineReader
 
         for (var seen = 0; node is not null && seen < MaxSiblings; seen++)
         {
-            var destinationName = ReadDestinationName(document, node);
-            var destination = destinationName is not null && destinations.TryGetValue(destinationName, out var found)
-                ? found
-                : null;
+            var (destinationName, destination) = ResolveEntryTarget(document, node, destinations, pageNumbers);
 
             entries.Add(new OutlineEntry(
                 Title: ReadTitle(document, node),
@@ -182,7 +191,7 @@ public static class OutlineReader
                 Page: destination?.Page,
                 Y: destination?.Y));
 
-            Walk(document, node, level + 1, destinations, entries);
+            Walk(document, node, level + 1, destinations, pageNumbers, entries);
 
             if (!node.TryGet(NameToken.Create("Next"), out var nextToken))
             {
@@ -191,6 +200,44 @@ public static class OutlineReader
 
             node = Resolve(document, nextToken) as DictionaryToken;
         }
+    }
+
+    /// <summary>
+    /// 解析一个大纲条目指向哪里。
+    /// 命名目标返回 (名字, 查到的位置)；显式目标没有名字，返回 (null, 数组给出的位置)；
+    /// 纯容器节点或解析不了的目标，位置为 null。
+    /// </summary>
+    private static (string? Name, Destination? Destination) ResolveEntryTarget(
+        PdfDocument document,
+        DictionaryToken node,
+        IReadOnlyDictionary<string, Destination> destinations,
+        Dictionary<long, int> pageNumbers)
+    {
+        var target = ReadTargetToken(document, node);
+        if (target is null)
+        {
+            return (null, null);
+        }
+
+        var name = AsName(target);
+        if (name is not null)
+        {
+            var named = destinations.TryGetValue(name, out var found) ? found : null;
+            return (name, named);
+        }
+
+        var explicitDestination = TryResolveDestination(document, target, pageNumbers, out var resolved)
+            ? resolved
+            : null;
+        return (null, explicitDestination);
+
+        static string? AsName(IToken token) => token switch
+        {
+            NameToken n => n.Data,
+            StringToken s => s.Data,
+            HexToken h => h.Data,
+            _ => null,
+        };
     }
 
     /// <summary>
@@ -212,30 +259,25 @@ public static class OutlineReader
         };
     }
 
-    /// <summary>目标可能直接放在 /Dest，也可能藏在 /A 动作字典的 /D 里。</summary>
-    private static string? ReadDestinationName(PdfDocument document, DictionaryToken node)
+    /// <summary>
+    /// 取出条目的目标值（已解开间接引用）：可能直接放在 /Dest，也可能藏在 /A 动作字典的 /D 里。
+    /// 值可能是名字（命名目标）或数组（显式目标）。纯容器节点两者都没有，返回 null。
+    /// </summary>
+    private static IToken? ReadTargetToken(PdfDocument document, DictionaryToken node)
     {
         if (node.TryGet(NameToken.Create("Dest"), out var direct))
         {
-            return AsName(Resolve(document, direct));
+            return Resolve(document, direct);
         }
 
         if (node.TryGet(NameToken.Create("A"), out var action)
             && Resolve(document, action) is DictionaryToken actionDictionary
             && actionDictionary.TryGet(NameToken.Create("D"), out var inner))
         {
-            return AsName(Resolve(document, inner));
+            return Resolve(document, inner);
         }
 
         return null;
-
-        static string? AsName(IToken token) => token switch
-        {
-            NameToken n => n.Data,
-            StringToken s => s.Data,
-            HexToken h => h.Data,
-            _ => null,
-        };
     }
 
     private static IToken Resolve(PdfDocument document, IToken token)

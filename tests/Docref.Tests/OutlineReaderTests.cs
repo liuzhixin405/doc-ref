@@ -86,6 +86,58 @@ public class OutlineReaderTests
     }
 
     /// <summary>
+    /// Chrome 打印的 PDF 不用命名目标：大纲条目的 /Dest 直接是数组 <c>[pageRef /XYZ x y zoom]</c>。
+    /// 曾经只认命名目标，367 个条目全被当成纯容器节点，整本书提取出 0 个 section。
+    ///
+    /// 期望值用 pypdf 与 PyMuPDF 两个库分别核实过：367 个条目全部能定位到页，
+    /// 层级分布 41/295/24/7，"Chapter 1: Prompt Chaining" 在 p12、y=790.19。
+    /// </summary>
+    [Fact]
+    public void Resolves_explicit_destination_arrays_to_pages()
+    {
+        using var document = PdfDocument.Open(PdfFixtures.Path(PdfFixtures.AgenticDesignPatterns));
+
+        var outline = OutlineReader.Read(document);
+
+        Assert.Equal(367, outline.Entries.Count);
+        Assert.All(outline.Entries, e =>
+        {
+            Assert.Null(e.DestName);
+            Assert.NotNull(e.Page);
+            Assert.InRange(e.Page!.Value, 1, document.NumberOfPages);
+        });
+
+        var byLevel = outline.Entries
+            .GroupBy(e => e.Level)
+            .OrderBy(g => g.Key)
+            .ToDictionary(g => g.Key, g => g.Count());
+        Assert.Equal(new Dictionary<int, int> { [1] = 41, [2] = 295, [3] = 24, [4] = 7 }, byLevel);
+
+        var chapterOne = Assert.Single(outline.Entries, e => e.Title == "Chapter 1: Prompt Chaining");
+        Assert.Equal(12, chapterOne.Page);
+        Assert.Equal(790.19, chapterOne.Y!.Value, precision: 1);
+    }
+
+    /// <summary>
+    /// 中文版同样全部是显式目标，且标题是中文。期望值同样由 pypdf 与 PyMuPDF 核实：
+    /// 333 个条目全部可定位，"第 1 章：提示词链" 在 p11、y=792.07。
+    /// </summary>
+    [Fact]
+    public void Resolves_explicit_destinations_with_chinese_titles()
+    {
+        using var document = PdfDocument.Open(PdfFixtures.Path(PdfFixtures.AgenticDesignPatternsChinese));
+
+        var outline = OutlineReader.Read(document);
+
+        Assert.Equal(333, outline.Entries.Count);
+        Assert.All(outline.Entries, e => Assert.NotNull(e.Page));
+
+        var chapterOne = Assert.Single(outline.Entries, e => e.Title == "第 1 章：提示词链");
+        Assert.Equal(11, chapterOne.Page);
+        Assert.Equal(792.07, chapterOne.Y!.Value, precision: 1);
+    }
+
+    /// <summary>
     /// 标题是 <see cref="UglyToad.PdfPig.Tokens.HexToken"/>，中文标题在 PDF 里是带 BOM 的
     /// UTF-16BE 字节串。实测 ASP.NET Core 中文文档的首个条目是 "ASP.NET Core文档" —— 中英混排，
     /// 解码错了会变成乱码或问号。

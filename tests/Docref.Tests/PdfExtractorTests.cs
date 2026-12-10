@@ -48,6 +48,32 @@ public class PdfExtractorTests
     }
 
     /// <summary>
+    /// 端到端：大纲全是显式目标的 PDF（Chrome 打印）也要能切出 section，正文要归到对应章节下。
+    /// 曾经这类文档整本输出 0 section / 0 block，并误报"N 个大纲条目是纯容器节点"。
+    /// p12 的首段正文用 PyMuPDF 核实过。
+    /// </summary>
+    [Fact]
+    public void Extracts_sections_from_a_pdf_whose_outline_uses_explicit_destinations()
+    {
+        var document = PdfExtractor.Extract(
+            PdfFixtures.Path(PdfFixtures.AgenticDesignPatterns),
+            firstPage: 12,
+            lastPage: 13);
+
+        Assert.DoesNotContain(document.Warnings, w => w.Contains("没有可定位的目标页"));
+        Assert.DoesNotContain(document.Warnings, w => w.Contains("命名目标"));
+
+        var chapterOneBlocks = document.Sections
+            .Where(s => s.Path.Contains("Chapter 1: Prompt Chaining"))
+            .SelectMany(s => s.Blocks)
+            .ToList();
+
+        Assert.Contains(chapterOneBlocks, b =>
+            b.Kind == Block.KindText
+            && b.Text!.Contains("Prompt chaining, sometimes referred to as Pipeline pattern"));
+    }
+
+    /// <summary>
     /// 图标字体的字形必须在最外层就丢掉。真实输出里这一块曾是 "ﾉExpand table" ——
     /// 开头那个字符是 docons 的图标字形，不是文字。
     /// </summary>
